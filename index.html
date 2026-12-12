@@ -98,7 +98,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sea);outline-of
 
   <div class="panel controls">
     <label>Vis <select id="horizon"><option value="7">7 dage</option><option value="14" selected>14 dage</option><option value="30">1 måned</option></select></label>
-    <label><input type="checkbox" id="vat"> Inkl. moms (25 %)</label>
+    <label><input type="checkbox" id="vat" checked> Inkl. moms (25 %)</label>
     <label>Tillæg <input type="number" id="addon" value="0" step="1"> øre/kWh</label>
     <button id="refresh">Opdater nu</button>
     <span class="note">Tillæg kan fx være nettarif, elafgift og leverandørens gebyr. Spotprisen alene er ekskl. alt.</span>
@@ -526,8 +526,10 @@ function render(){
 
 try{ const h=localStorage.getItem('horizon'); if(h) $('horizon').value=h; }catch{}
 $('horizon').onchange=()=>{ try{ localStorage.setItem('horizon',$('horizon').value); }catch{} state&&render(); };
-$('vat').onchange=()=>state&&render();
-$('addon').oninput=()=>state&&render();
+// Moms er slået til som standard. Dit eget valg af moms og tillæg huskes i browseren.
+try{ const v=localStorage.getItem('vat'); if(v!=null) $('vat').checked=v==='1'; const a=localStorage.getItem('addon'); if(a!=null) $('addon').value=a; }catch{}
+$('vat').onchange=()=>{ try{ localStorage.setItem('vat',$('vat').checked?'1':'0'); }catch{} state&&render(); };
+$('addon').oninput=()=>{ try{ localStorage.setItem('addon',$('addon').value); }catch{} state&&render(); };
 $('refresh').onclick=load;
 load();
 setInterval(()=>{ if(state){ state.now=Date.now(); render(); } },60e3);   // flyt "nu" hvert minut
