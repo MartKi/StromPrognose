@@ -31,7 +31,7 @@ jobs:
       - name: Installer Playwright
         run: |
           npm i --no-save playwright@1
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium || { echo "Installation fejlede (ofte apt-spejlet), prøver igen om 30 sek."; sleep 30; npx playwright install --with-deps chromium; }
       - name: Regn backtest
         run: |
           python3 -m http.server 8000 >/dev/null 2>&1 &

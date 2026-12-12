@@ -290,7 +290,8 @@ function feats(t,w,noDE){
   return x;
 }
 
-function fit(rows,lambda=2){
+// lambda=8: stærkere udglatning. Backtest dec. 2026: 8 % lavere fejl de første 3 døgn end lambda=2.
+function fit(rows,lambda=8){
   const n=rows[0].x.length, A=Array.from({length:n},()=>new Float64Array(n)), b=new Float64Array(n);
   for(const r of rows){for(let i=0;i<n;i++){b[i]+=r.w*r.x[i]*r.y; for(let j=0;j<n;j++) A[i][j]+=r.w*r.x[i]*r.x[j];}}
   for(let i=1;i<n;i++) A[i][i]+=lambda;
@@ -307,8 +308,10 @@ function trainAt(known,wx,cut,noDE){
   const rows=[]; for(const r of known){ if(r.t>=cut) break; const w=wx.get(r.t); if(!w) continue;
     rows.push({t:r.t,y:r.p,x:feats(r.t,w,noDE),w:Math.exp(-(cut-r.t)/(21*D))}); }
   if(rows.length<24*14) return null;
-  const pred=fit(rows), recent=rows.filter(r=>r.t>=cut-72*H), bias=recent.reduce((s,r)=>s+(r.y-pred(r.x)),0)/(recent.length||1);
-  return (t,w)=>pred(feats(t,w,noDE))+bias*Math.exp(-((t-cut)/H+1)/72);
+  // Ingen niveaujustering efter de seneste 72 timers fejl: i backtesten (dec. 2026) gav den 10 øre større fejl,
+  // når prisniveauet skiftede, og vandt kun 2 øre i rolige perioder. Vægtningen af nye timer fanger niveauet.
+  const pred=fit(rows);
+  return (t,w)=>pred(feats(t,w,noDE));
 }
 const leadDay=(t,origin)=>Math.ceil((t-origin)/D);
 

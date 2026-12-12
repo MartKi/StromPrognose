@@ -7,7 +7,7 @@ Strømpris for Vestdanmark (DK1): kendte day-ahead priser plus en prognose op ti
 ## Sådan hænger det sammen
 
 - `index.html` er hele appen. Den henter priser fra `data/prices.json` og prøver samtidig Energi Data Service direkte; den nyeste vinder.
-- `.github/workflows/update-prices.yml` henter priserne hver time til `data/prices.json` og committer kun, når de er ændret.
+- `.github/workflows/update-prices.yml` henter priserne til `data/prices.json` og committer kun, når de er ændret. Den står til at køre hver time, men GitHub springer de fleste planlagte kørsler over (se *Præcis tid* nedenfor).
 - Vejret hentes direkte fra Open-Meteo i browseren. Fejler det, vises de kendte priser stadig, bare uden prognose.
 
 ## Første gang
@@ -32,6 +32,22 @@ Derefter kører det selv hver time.
 2. Skriv en besked til din nye bot, og åbn `https://api.telegram.org/bot<TOKEN>/getUpdates`. Tallet ved `"chat":{"id":...}` er dit chat-id.
 3. I repoet: **Settings → Secrets and variables → Actions**. Opret secrets `TELEGRAM_BOT_TOKEN` og `TELEGRAM_CHAT_ID`.
 4. Valgfrit under fanen **Variables**: `TELEGRAM_INKL_MOMS` = `ja` og `TELEGRAM_TILLAEG_ORE` = fx `90` (nettarif, elafgift og leverandørtillæg).
-5. Test: **Actions → Morgenbesked på Telegram → Run workflow**.
+5. Test: **Actions → Morgenbesked på Telegram → Run workflow**. En manuel kørsel sender altid.
+
+Planlagte kørsler sender højst én besked pr. dag og kun mellem kl. 5 og 10 dansk tid. GitHub starter dem ofte mange timer for sent, og så springes dagen over. Vil du være sikker på beskeden, så brug cron-job.org nedenfor.
 
 Uden secrets skrives beskeden kun i kørslens log.
+
+## Præcis tid med cron-job.org
+
+GitHubs planlagte kørsler er upålidelige for små repoer: i december 2026 kørte timejobbet 2 til 3 gange i døgnet, og morgenbeskeden startede op til 18 timer for sent. En gratis ekstern timer, der starter workflowene via GitHubs API, løser det.
+
+1. **Token:** GitHub → Settings → Developer settings → *Fine-grained tokens* → Generate. Kun repoet `StromPrognose`, rettighed **Actions: Read and write**. Sæt en udløbsdato og skriv den i kalenderen.
+2. **cron-job.org:** opret et gratis job pr. workflow:
+   - URL: `https://api.github.com/repos/MartKi/StromPrognose/actions/workflows/telegram.yml/dispatches`
+   - Metode **POST**, headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`
+   - Body: `{"ref":"main","inputs":{"planlagt":"ja"}}`
+   - Tid: fx kl. 06.30 dansk tid (vælg tidszone Europe/Copenhagen).
+3. Gør det samme for priserne med `update-prices.yml`, body `{"ref":"main"}`, fx kl. 13.15, 13.45 og 14.30 (morgendagens priser kommer ca. kl. 13).
+
+GitHubs egne tidsplaner kan blive stående som reserve. Morgenbeskeden sendes stadig kun én gang pr. dag.
