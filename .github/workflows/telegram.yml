@@ -1,7 +1,9 @@
 name: Morgenbesked på Telegram
 
-# GitHub springer ofte planlagte kørsler over eller forsinker dem, så der er fire forsøg hver morgen.
+# GitHub springer ofte planlagte kørsler over eller forsinker dem i mange timer, så der er fire forsøg hver morgen.
 # Kun det første, der når frem, sender; de andre ser at dagens besked er sendt og stopper.
+# En morgenbesked, der først kommer om eftermiddagen, er støj, så planlagte kørsler sender kun mellem kl. 5 og 10 dansk tid.
+# Præcis tid: lad cron-job.org starte workflowet med input planlagt=ja (se README).
 # Tider i UTC: 04.15 = 06.15 dansk sommertid / 05.15 vintertid.
 on:
   schedule:
@@ -10,6 +12,10 @@ on:
     - cron: "15 5 * * *"
     - cron: "45 5 * * *"
   workflow_dispatch:
+    inputs:
+      planlagt:
+        description: "ja = som en planlagt kørsel: højst én besked pr. dag og kun mellem kl. 5 og 10"
+        default: "nej"
   push:
     branches: [main]
     paths: [tools/telegram.mjs, tools/telegram-message.mjs, .github/workflows/telegram.yml]
@@ -26,26 +32,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - id: day
-        run: echo "d=$(TZ=Europe/Copenhagen date +%F)" >> "$GITHUB_OUTPUT"
+        env:
+          PLANLAGT: ${{ github.event_name == 'schedule' || inputs.planlagt == 'ja' }}
+        run: |
+          echo "d=$(TZ=Europe/Copenhagen date +%F)" >> "$GITHUB_OUTPUT"
+          echo "planned=$PLANLAGT" >> "$GITHUB_OUTPUT"
+          HOUR=$((10#$(TZ=Europe/Copenhagen date +%H)))
+          if [ "$PLANLAGT" = true ] && { [ "$HOUR" -lt 5 ] || [ "$HOUR" -ge 10 ]; }; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Kørslen startede kl. $HOUR dansk tid, uden for morgenvinduet 5 til 10. Ingen besked sendes."
+          fi
 
       - id: sent
-        if: github.event_name == 'schedule'
-        uses: actions/cache/restore@v4
+        if: steps.day.outputs.planned == 'true' && steps.day.outputs.skip != 'true'
+        uses: actions/cache/restore@v5
         with:
           path: .telegram-sent
           key: telegram-sent-${{ steps.day.outputs.d }}
           lookup-only: true
 
-      - if: steps.sent.outputs.cache-hit != 'true'
+      - if: steps.day.outputs.skip != 'true' && steps.sent.outputs.cache-hit != 'true'
         uses: actions/checkout@v5
 
-      - if: steps.sent.outputs.cache-hit != 'true'
+      - if: steps.day.outputs.skip != 'true' && steps.sent.outputs.cache-hit != 'true'
         uses: actions/setup-node@v5
         with:
           node-version: 22
 
       - name: Hent de nyeste priser
-        if: steps.sent.outputs.cache-hit != 'true'
+        if: steps.day.outputs.skip != 'true' && steps.sent.outputs.cache-hit != 'true'
         run: |
           START=$(date -u -d '36 days ago' +%F)
           END=$(date -u -d '3 days' +%F)
@@ -59,14 +74,14 @@ jobs:
           || echo "Kunne ikke hente friske priser, bruger dem i repoet"
 
       - name: Installer Playwright
-        if: steps.sent.outputs.cache-hit != 'true'
+        if: steps.day.outputs.skip != 'true' && steps.sent.outputs.cache-hit != 'true'
         run: |
           npm i --no-save playwright@1
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium || { echo "Installation fejlede (ofte apt-spejlet), prøver igen om 30 sek."; sleep 30; npx playwright install --with-deps chromium; }
 
       - name: Byg og send besked
         id: send
-        if: steps.sent.outputs.cache-hit != 'true'
+        if: steps.day.outputs.skip != 'true' && steps.sent.outputs.cache-hit != 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -78,11 +93,11 @@ jobs:
           node tools/telegram.mjs http://localhost:8000/
 
       - name: Husk at dagens besked er sendt
-        if: github.event_name == 'schedule' && steps.send.outputs.sent == 'true'
+        if: steps.day.outputs.planned == 'true' && steps.send.outputs.sent == 'true'
         run: touch .telegram-sent
 
-      - if: github.event_name == 'schedule' && steps.send.outputs.sent == 'true'
-        uses: actions/cache/save@v4
+      - if: steps.day.outputs.planned == 'true' && steps.send.outputs.sent == 'true'
+        uses: actions/cache/save@v5
         with:
           path: .telegram-sent
           key: telegram-sent-${{ steps.day.outputs.d }}
