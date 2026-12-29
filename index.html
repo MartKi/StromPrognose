@@ -142,7 +142,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sea);outline-of
   <section class="panel note">
     <h2 style="color:var(--ink)">Sådan virker prognosen</h2>
     <p>Kendte priser kommer fra Energinets Energi Data Service (day ahead, DK1). De offentliggøres ca. kl. 13 for næste døgn, så resten er en prognose.</p>
-    <p>Prognosen er en vægtet regressionsmodel trænet på de seneste ca. 5 ugers priser. Forklarende variable: vindkraft i Danmark (Horns Rev, Ringkøbing, Hanstholm, Anholt, Aalborg) og i Nordtyskland (tysk Nordsø, Slesvig-Holsten, Østfrisland, Brandenburg, Rügen), omregnet via en simpel effektkurve; solindstråling i Danmark og Tyskland; temperatur; time på døgnet; weekend og helligdage. Vejret kommer fra Open-Meteo. Nyere dage vægter tungest, og modellens aktuelle skævhed korrigeres over de første døgn.</p>
+    <p>Prognosen er en vægtet regressionsmodel trænet på de seneste ca. 5 ugers priser. Forklarende variable: vindkraft i Danmark (Horns Rev, Ringkøbing, Hanstholm, Anholt, Aalborg) og i Nordtyskland (tysk Nordsø, Slesvig-Holsten, Østfrisland, Brandenburg, Rügen), omregnet via en simpel effektkurve; solindstråling i Danmark og Tyskland; temperatur; time på døgnet; weekend og helligdage. Vejret kommer fra Open-Meteo. Nyere dage vægter tungest, så modellen følger prisniveauet.</p>
     <p>Længere frem: vejrprognosen rækker 16 døgn, men efter ca. 10 døgn er den ikke meget bedre end et gæt. Derfor glider modellen fra dag 10 til 16 gradvist over mod en uge-tendens, og efter dag 16 bruges kun uge-tendensen. Den bygger på normalt vejr (snittet af de seneste 3 uger pr. time på døgnet), skubbet lidt op eller ned efter, om GFS-ensemblet (31 vejrberegninger fra den amerikanske vejrtjeneste, ca. 5 uger frem) ser en uge som mere eller mindre blæsende og kold end normalt. Afvigelsen udglattes over 7 dage og halveres, fordi vind 3 til 4 uger frem kun kan forudsiges svagt. Langt ude viser prognosen altså prisniveauet, døgnrytmen, weekend og en svag uge-tendens, ikke hvilke dage det blæser. <span id="trendStatus"></span> Usikkerhedsbåndet vokser tilsvarende: efter dag 7 bygger det på, hvor meget modellen ramte ved siden af de seneste 2 uger, når den kun kendte normalt vejr<span id="errNormal"></span>.</p>
     <p>Begrænsninger: modellen kender ikke gaspriser, kabelkapacitet til Norge/Sverige/Tyskland eller kraftværksrevisioner. Brug den til at se retningen (blæsende = billigt), ikke til at ramme den enkelte time. Over en måned kan især gaspris og vandstand i de nordiske magasiner flytte hele prisniveauet, og det fanger modellen ikke.</p>
   </section>
@@ -157,6 +157,7 @@ const fH24=new Intl.DateTimeFormat('en-GB',{timeZone:TZ,hour:'2-digit',hourCycle
 const fDow=new Intl.DateTimeFormat('en-GB',{timeZone:TZ,weekday:'short'});
 const hourDK=t=>+fH24.format(t)%24, dayKey=t=>fKey.format(t), isWeekend=t=>['Sat','Sun'].includes(fDow.format(t));
 const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 let state=null, chart=null, state_updated=null;
 
 const disp=v=>{const a=+$('addon').value||0;return (v+a)*($('vat').checked?1.25:1);};
@@ -225,7 +226,13 @@ async function omFetch(url,ms){
 const avg=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:null;
 // GFS-ensemblet (31 beregninger, ca. 5 uger frem). Bruges kun som uge-tendens efter dag 10.
 // Kun vindpunkterne hentes, og kun vind og temperatur, så svaret ikke bliver for stort.
-async function getEnsemble(){
+let ensCache=null;
+function getEnsemble(){
+  if(ensCache&&Date.now()-ensCache.t<3*H) return ensCache.p;
+  const p=fetchEnsemble(); ensCache={t:Date.now(),p}; p.catch(()=>{ ensCache=null; });   // en fejl prøves igen ved næste opdatering
+  return p;
+}
+async function fetchEnsemble(){
   const pts=PTS.filter(p=>p.wind);
   const j=await omFetch(omUrl('ensemble-api.open-meteo.com',['wind_speed_100m','temperature_2m'],'models=gfs05&forecast_days=32',pts),45000);
   const m=new Map();
@@ -379,7 +386,7 @@ function forecast(known,wx,bt,now,ens){
   if(!base) return {fc,errNormal:NaN};
   const nw=normalWx(wx,cut), tw=trendWx(ens,wx,nw,now), mae7=bt.byLead[7]?.mae ?? 50, errN=Math.max(mae7,normalError(known,wx,cut)||mae7);
   const maeOf=ld=>ld<=7?(bt.byLead[Math.max(1,ld)]?.mae ?? mae7):ld>=FC_END?errN:mae7+(errN-mae7)*(ld-7)/(FC_END-7);
-  const endT=Math.floor((now+MAX_DAYS*D)/H)*H;
+  const endT=Math.floor((now+(MAX_DAYS+1)*D)/H)*H;   // en dag ekstra, så den sidste viste dag er hel
   for(let t=cut;t<=endT;t+=H){
     const ld=leadDay(t,now), a=wx.has(t)?wxWeight(ld):0, tr=a<1&&tw?tw(t):null, w=blend(wx.get(t),tr||nw(t),a); if(!w) continue;
     const m=base(t,w), sd=maeOf(ld)*1.25;
@@ -406,7 +413,7 @@ async function load(){
     const F=forecast(known,wx,bt,now);
     state={q,known,wx,fc:F.fc,errNormal:F.errNormal,mae:maeDays13(bt),bt,now,lastKnown,trendStatus:ensP?'pending':'off',
       btStatus:BACKTEST_MODE?'pending':btRes.v?'done':'failed'};
-    if(!state.fc.length) $('error').innerHTML=`<div class="err">Prognosen mangler, ${wxRes.e?'fordi vejrdata ikke kunne hentes ('+wxRes.e.message+')':'fordi der er for lidt prishistorik at træne på'}. Kendte priser vises stadig.</div>`;
+    if(!state.fc.length) $('error').innerHTML=`<div class="err">Prognosen mangler, ${wxRes.e?'fordi vejrdata ikke kunne hentes ('+esc(wxRes.e.message)+')':'fordi der er for lidt prishistorik at træne på'}. Kendte priser vises stadig.</div>`;
     render();
     $('status').textContent=`Strømpris Vestdanmark (DK1). Nye priser modtaget ${state_updated?fDay.format(new Date(state_updated))+' kl. '+fHour.format(new Date(state_updated)):'ukendt'}, kendte priser til ${fDay.format(lastKnown+H)} kl. ${fHour.format(lastKnown+H)}`;
 
@@ -430,7 +437,7 @@ async function load(){
       render();
     }
   }catch(e){
-    const m=e.message.replace(/(https:\/\/\S+)/,'<a href="$1" target="_blank" style="color:#fff;word-break:break-all">$1</a>');
+    const m=esc(e.message).replace(/(https:\/\/\S+)/,'<a href="$1" target="_blank" style="color:#fff;word-break:break-all">$1</a>');
     $('error').innerHTML=`<div class="err">Kunne ikke hente data: ${m}</div>`; console.error(e);
     if(BACKTEST_MODE&&state?.btStatus==='pending') Object.assign(state,{btStatus:'failed',btError:e.message});   // så backtest-scriptet ikke venter forgæves
     $('status').textContent='Ingen data';
@@ -442,7 +449,9 @@ function color(v,lo,hi){const s=Math.max(0,Math.min(1,(v-lo)/((hi-lo)||1)));
   return `rgb(${a.map((x,i)=>Math.round(x+(b[i]-x)*u))})`;}
 
 function render(){
-  const {q,known,mae,bt,now,errNormal}=state, hz=horizon(), fc=state.fc.filter(r=>r.t<now+hz*D);
+  const {q,known,mae,bt,now,errNormal}=state, hz=horizon();
+  let end=Math.ceil((now+hz*D)/H)*H; while(hourDK(end)!==0) end+=H;   // vis til midnat, så sidste dag er hel
+  const fc=state.fc.filter(r=>r.t<end);
   const hzName=hz===30?'1 måned':hz+' dage';
   $('hzTitle').textContent=hzName; $('hzLegend').textContent=`Farver er relative til de viste ${hz+1} døgn`;
   $('errNormal').textContent=isFinite(errNormal)?` (lige nu ca. ± ${(errNormal*($('vat').checked?1.25:1)).toFixed(0)} øre/kWh pr. time)`:'';
@@ -466,7 +475,7 @@ function render(){
 
   // Døgn
   const days=new Map(); for(const r of series){const k=dayKey(r.t); if(!days.has(k)) days.set(k,[]); days.get(k).push(r);}
-  const today=dayKey(now); const dayArr=[...days].filter(([k])=>k>=today);
+  const today=dayKey(now); const dayArr=[...days].filter(([k,a])=>k>=today&&!(a.every(r=>r.f)&&a.length<20));
   const far=r=>r.kind==='trend'||r.kind==='normal';
   const kindOf=a=>['normal','trend','rough'].find(k=>a.some(r=>r.kind===k))||'fc';
   const srcTag=a=>a.every(r=>r.f)?{fc:'Prognose',rough:'Grov prognose',trend:'Uge-tendens',normal:'Normalt vejr'}[kindOf(a)]:a.some(r=>r.f)?'Delvis kendt':'Kendt';
@@ -517,7 +526,7 @@ function render(){
     {label:'80 % interval',data:band1,borderWidth:0,pointRadius:0,backgroundColor:sea+'33',fill:'+1'},
     {label:'_lo',data:band0,borderWidth:0,pointRadius:0}]},
     options:{maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
-      scales:{x:{type:'linear',min:now-24*H,max:now+hz*D,afterBuildTicks:ax=>{const t=[];for(let v=Math.ceil(ax.min/H)*H;v<=ax.max;v+=H){const h=hourDK(v);if(h===0||(hz<=7&&h===12))t.push({value:v});}ax.ticks=t;},ticks:{color:muted,callback:v=>hourDK(v)===0?fDay.format(v):fHour.format(v)},grid:{color:line}},
+      scales:{x:{type:'linear',min:now-24*H,max:end,afterBuildTicks:ax=>{const t=[];for(let v=Math.ceil(ax.min/H)*H;v<=ax.max;v+=H){const h=hourDK(v);if(h===0||(hz<=7&&h===12))t.push({value:v});}ax.ticks=t;},ticks:{color:muted,callback:v=>hourDK(v)===0?fDay.format(v):fHour.format(v)},grid:{color:line}},
               y:{ticks:{color:muted},title:{display:true,text:'øre/kWh',color:muted},grid:{color:line}}},
       plugins:{legend:{labels:{color:muted,filter:i=>!i.text.startsWith('_')}},
         tooltip:{filter:i=>!i.dataset.label.startsWith('_'),callbacks:{title:i=>`${fDay.format(i[0].parsed.x)} ${fHour.format(i[0].parsed.x)}`,label:i=>`${i.dataset.label}: ${i.parsed.y.toFixed(0)} øre`}}}},
@@ -532,7 +541,7 @@ $('vat').onchange=()=>{ try{ localStorage.setItem('vat',$('vat').checked?'1':'0'
 $('addon').oninput=()=>{ try{ localStorage.setItem('addon',$('addon').value); }catch{} state&&render(); };
 $('refresh').onclick=load;
 load();
-setInterval(()=>{ if(state){ state.now=Date.now(); render(); } },60e3);   // flyt "nu" hvert minut
+setInterval(()=>{ const t=Date.now(); if(state&&Math.floor(t/9e5)!==Math.floor(state.now/9e5)){ state.now=t; render(); } },60e3);   // flyt "nu", når et nyt kvarter starter
 if(!BACKTEST_MODE) setInterval(load,30*60e3);                           // hent nye data hver halve time (ikke under backtesten)
 </script>
 </body>
