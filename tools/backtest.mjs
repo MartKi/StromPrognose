@@ -24,12 +24,12 @@ console.log(`[${sec()}] Backtest færdig`);
 
 writeFileSync('data/backtest.json', JSON.stringify(r.bt) + '\n');
 const f = v => v == null ? '–' : v.toFixed(1);
-const lines = ['| Døgn frem | Med tysk vejr | Uden tysk vejr | Forskel | Naivt | Timer |', '|---|---|---|---|---|---|'];
+const lines = ['| Døgn frem | Model | Uden tysk vejr | Forskel | Uden niveaujustering | Naivt | Timer |', '|---|---|---|---|---|---|---|'];
 let sm = 0, sd = 0, sn = 0;
 for (const [d, a] of Object.entries(r.bt.byLead)) {
-  lines.push(`| ${d} | ${f(a.mae)} | ${f(a.noDE)} | ${Math.round((1 - a.mae / a.noDE) * 100)} % | ${f(a.naive)} | ${a.n} |`);
+  lines.push(`| ${d} | ${f(a.mae)} | ${f(a.noDE)} | ${Math.round((1 - a.mae / a.noDE) * 100)} % | ${f(a.noLvl)} | ${f(a.naive)} | ${a.n} |`);
   sm += a.mae * a.n; sd += a.noDE * a.n; sn += a.n;
 }
-if (sn) lines.push(`| Alle | ${f(sm / sn)} | ${f(sd / sn)} | ${Math.round((1 - sm / sd) * 100)} % | | ${sn} |`);
+if (sn) lines.push(`| Alle | ${f(sm / sn)} | ${f(sd / sn)} | ${Math.round((1 - sm / sd) * 100)} % | | | ${sn} |`);
 console.log(lines.join('\n'));
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');

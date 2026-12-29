@@ -152,12 +152,12 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid
     <summary><h2>Om prognosen</h2></summary>
     <p class="note"><b id="mae">–</b> <span id="maeNote">gennemsnitlig fejl 1 til 3 døgn frem</span></p>
     <h3>Hvor god er den?</h3>
-    <p class="note">Modellen testes hver nat på de seneste 3 uger, som om den var kørt kl. 12 hver dag: kun med de priser og vejrprognoser der fandtes på det tidspunkt. Den sammenlignes med den samme model uden tysk vejr og med det naive gæt "samme time for en uge siden". Fejl i øre/kWh, gennemsnit pr. time.</p>
-    <div class="tablewrap"><table><thead><tr><th>Døgn frem</th><th>Modellens fejl</th><th>Uden tysk vejr</th><th>Naivt gæt</th><th>Bedre end naivt</th><th>Timer testet</th></tr></thead><tbody id="bt"></tbody></table></div>
+    <p class="note">Modellen testes hver nat på de seneste 3 uger, som om den var kørt kl. 12 hver dag: kun med de priser og vejrprognoser der fandtes på det tidspunkt. Den sammenlignes med den samme model uden tysk vejr, uden niveaujustering og med det naive gæt "samme time for en uge siden". Fejl i øre/kWh, gennemsnit pr. time.</p>
+    <div class="tablewrap"><table><thead><tr><th>Døgn frem</th><th>Modellens fejl</th><th>Uden tysk vejr</th><th>Uden niveau&shy;justering</th><th>Naivt gæt</th><th>Bedre end naivt</th><th>Timer testet</th></tr></thead><tbody id="bt"></tbody></table></div>
     <h3>Sådan virker den</h3>
     <div class="note">
     <p>Kendte priser kommer fra Energinets Energi Data Service (day ahead, DK1). De offentliggøres ca. kl. 13 for næste døgn, så resten er en prognose.</p>
-    <p>Prognosen er en vægtet regressionsmodel trænet på de seneste ca. 5 ugers priser. Forklarende variable: vindkraft i Danmark (Horns Rev, Ringkøbing, Hanstholm, Anholt, Aalborg) og i Nordtyskland (tysk Nordsø, Slesvig-Holsten, Østfrisland, Brandenburg, Rügen), omregnet via en simpel effektkurve; solindstråling i Danmark og Tyskland; temperatur; time på døgnet; weekend og helligdage. Vejret kommer fra Open-Meteo. Nyere dage vægter tungest, så modellen følger prisniveauet.</p>
+    <p>Prognosen er en vægtet regressionsmodel trænet på de seneste ca. 5 ugers priser. Forklarende variable: vindkraft i Danmark (Horns Rev, Ringkøbing, Hanstholm, Anholt, Aalborg) og i Nordtyskland (tysk Nordsø, Slesvig-Holsten, Østfrisland, Brandenburg, Rügen), omregnet via en simpel effektkurve; solindstråling i Danmark og Tyskland; temperatur; time på døgnet; weekend og helligdage. Vejret kommer fra Open-Meteo. Nyere dage vægter tungest, og prognosens niveau justeres efter, hvor meget modellen har ramt ved siden af de seneste 3 døgn, så den følger med, når prisniveauet skifter.</p>
     <p>Længere frem: vejrprognosen rækker 16 døgn, men efter ca. 10 døgn er den ikke meget bedre end et gæt. Derfor glider modellen fra dag 10 til 16 gradvist over mod en uge-tendens, og efter dag 16 bruges kun uge-tendensen. Den bygger på normalt vejr (snittet af de seneste 3 uger pr. time på døgnet), skubbet lidt op eller ned efter, om GFS-ensemblet (31 vejrberegninger fra den amerikanske vejrtjeneste, ca. 5 uger frem) ser en uge som mere eller mindre blæsende og kold end normalt. Afvigelsen udglattes over 7 dage og halveres, fordi vind 3 til 4 uger frem kun kan forudsiges svagt. <span id="trendStatus"></span> Usikkerhedsbåndet i grafen vokser tilsvarende: efter dag 7 bygger det på, hvor meget modellen ramte ved siden af de seneste 2 uger, når den kun kendte normalt vejr<span id="errNormal"></span>.</p>
     <p>Begrænsninger: modellen kender ikke gaspriser, kabelkapacitet til Norge/Sverige/Tyskland eller kraftværksrevisioner. Brug den til at se retningen (blæsende = billigt), ikke til at ramme den enkelte time. Over en måned kan især gaspris og vandstand i de nordiske magasiner flytte hele prisniveauet, og det fanger modellen ikke.</p>
     </div>
@@ -331,15 +331,18 @@ function fit(rows,lambda=8){
 }
 
 // Træner modellen på priser før `cut` og returnerer en funktion der forudsiger time t.
-// noDE: uden tysk vejr, til sammenligning i backtesten.
-function trainAt(known,wx,cut,noDE){
+// noDE: uden tysk vejr, noLvl: uden niveaujustering. Begge til sammenligning i backtesten.
+const LVL_DAYS=3;
+function trainAt(known,wx,cut,noDE,noLvl){
   const rows=[]; for(const r of known){ if(r.t>=cut) break; const w=wx.get(r.t); if(!w) continue;
     rows.push({t:r.t,y:r.p,x:feats(r.t,w,noDE),w:Math.exp(-(cut-r.t)/(21*D))}); }
   if(rows.length<24*14) return null;
-  // Ingen niveaujustering efter de seneste 72 timers fejl: i backtesten (dec. 2026) gav den 10 øre større fejl,
-  // når prisniveauet skiftede, og vandt kun 2 øre i rolige perioder. Vægtningen af nye timer fanger niveauet.
   const pred=fit(rows);
-  return (t,w)=>pred(feats(t,w,noDE));
+  // Niveaujustering: modellens gennemsnitlige fejl de seneste 3 døgn trækkes fra hele prognosen. Uden den husker
+  // modellen gamle prisniveauer for længe. Backtest dec. 2026 (faldende priser): fejl 63 -> 38 øre, skævhed +61 -> +27.
+  let off=0;
+  if(!noLvl){ let s=0,c=0; for(const r of rows){ if(r.t>=cut-LVL_DAYS*D){ s+=pred(r.x)-r.y; c++; } } off=c?s/c:0; }
+  return (t,w)=>pred(feats(t,w,noDE))-off;
 }
 const leadDay=(t,origin)=>Math.ceil((t-origin)/D);
 
@@ -347,18 +350,18 @@ const leadDay=(t,origin)=>Math.ceil((t-origin)/D);
 // Vejret for en time N døgn frem er den prognose der fandtes N døgn før.
 function backtest(known,wxPast,wxNow){
   const price=new Map(known.map(r=>[r.t,r.p])), lastDay=Date.parse(dayKey(known.at(-1).t)+'T00:00:00Z');
-  const acc={}; for(let d=1;d<=7;d++) acc[d]={m:0,n:0,naive:0,nde:0};
+  const acc={}; for(let d=1;d<=7;d++) acc[d]={m:0,n:0,naive:0,nde:0,nl:0};
   for(let k=1;k<=21;k++){
     const day=lastDay-k*D, cut=known.find(r=>r.t>=day+D-3*H&&hourDK(r.t)===0)?.t; if(!cut) continue;
-    const origin=cut-12*H, base=trainAt(known,wxNow,cut), noDE=trainAt(known,wxNow,cut,true); if(!base) continue;
+    const origin=cut-12*H, base=trainAt(known,wxNow,cut), noDE=trainAt(known,wxNow,cut,true), noLvl=trainAt(known,wxNow,cut,false,true); if(!base) continue;
     for(let t=cut;t<cut+7*D;t+=H){
       const y=price.get(t), ld=leadDay(t,origin); if(y==null||ld<1||ld>7) continue;
       const w=wxPast[ld]?.get(t); if(!w) continue;
       const p=base(t,w), last=price.get(t-7*D);
-      acc[ld].m+=Math.abs(p-y); acc[ld].nde+=Math.abs(noDE(t,w)-y); acc[ld].n++; if(last!=null) acc[ld].naive+=Math.abs(last-y);
+      acc[ld].m+=Math.abs(p-y); acc[ld].nde+=Math.abs(noDE(t,w)-y); acc[ld].nl+=Math.abs(noLvl(t,w)-y); acc[ld].n++; if(last!=null) acc[ld].naive+=Math.abs(last-y);
     }
   }
-  const byLead={}; for(let d=1;d<=7;d++){const a=acc[d]; if(a.n) byLead[d]={mae:a.m/a.n,noDE:a.nde/a.n,naive:a.naive/a.n,n:a.n};}
+  const byLead={}; for(let d=1;d<=7;d++){const a=acc[d]; if(a.n) byLead[d]={mae:a.m/a.n,noDE:a.nde/a.n,noLvl:a.nl/a.n,naive:a.naive/a.n,n:a.n};}
   return {byLead};
 }
 
@@ -527,7 +530,7 @@ function render(){
   $('mae').textContent=isFinite(mae)?`± ${(mae*vm).toFixed(0)} øre/kWh pr. time`:'–';
   const n0=x=>(x*vm).toFixed(0);
   $('maeNote').textContent=`gennemsnitlig fejl 1 til 3 døgn frem${bt.updated?', ærlig backtest fra '+fDay.format(new Date(bt.updated)):''}`.replace(/\.?$/,'.');
-  $('bt').innerHTML=Object.entries(bt.byLead).map(([d,a])=>`<tr><td>${d}</td><td>${n0(a.mae)}</td><td>${n0(a.noDE)}</td><td>${n0(a.naive)}</td><td>${a.naive?Math.round((1-a.mae/a.naive)*100)+' %':'–'}</td><td>${a.n}</td></tr>`).join('')||`<tr><td colspan="6">${state.btStatus==='pending'?'Backtesten regner…':'Ingen backtest endnu. Den regnes af workflowet Backtest.'}</td></tr>`;
+  $('bt').innerHTML=Object.entries(bt.byLead).map(([d,a])=>`<tr><td>${d}</td><td>${n0(a.mae)}</td><td>${n0(a.noDE)}</td><td>${a.noLvl!=null?n0(a.noLvl):'–'}</td><td>${n0(a.naive)}</td><td>${a.naive?Math.round((1-a.mae/a.naive)*100)+' %':'–'}</td><td>${a.n}</td></tr>`).join('')||`<tr><td colspan="7">${state.btStatus==='pending'?'Backtesten regner…':'Ingen backtest endnu. Den regnes af workflowet Backtest.'}</td></tr>`;
 
   // Time for time
   let g='<div></div>'+Array.from({length:24},(_,h)=>`<div class="lbl" style="text-align:center">${h%6?'':h}</div>`).join('');
